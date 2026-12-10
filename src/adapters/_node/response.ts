@@ -51,22 +51,19 @@ export function disposeBody(body: unknown): void {
   }
 }
 
+export type NodeResponseInstance = globalThis.Response & {
+  _toNodeResponse: () => PreparedNodeResponse;
+  _mergeHeaders: (overrides: HeadersInit, options?: { nullBody?: boolean }) => NodeResponseInstance;
+};
+
 /**
  * Fast Response for Node.js runtime
  *
  * It is faster because in most cases it doesn't create a full Response instance.
  */
 export const NodeResponse: {
-  new (
-    body?: ResponseBody | null,
-    init?: ResponseInit,
-  ): globalThis.Response & {
-    _toNodeResponse: () => PreparedNodeResponse;
-  };
-  json(
-    data: unknown,
-    init?: ResponseInit,
-  ): globalThis.Response & { _toNodeResponse: () => PreparedNodeResponse };
+  new (body?: ResponseBody | null, init?: ResponseInit): NodeResponseInstance;
+  json(data: unknown, init?: ResponseInit): NodeResponseInstance;
 } = /* @__PURE__ */ (() => {
   const NativeResponse = getNativeClass(kNativeResponse, globalThis.Response);
 
@@ -196,6 +193,36 @@ export const NodeResponse: {
       this.#body = undefined;
 
       return this.#response;
+    }
+
+    /**
+     * Clones this response with merged override headers without materializing
+     * `#response` or mutating the original instance.
+     * @internal
+     */
+    _mergeHeaders(overrides: HeadersInit, options?: { nullBody?: boolean }) {
+      const merged = new Headers(
+        this.#response ? this.#response.headers : this.#headers || this.#init?.headers,
+      );
+      const entries: Iterable<[string, string]> = Array.isArray(overrides)
+        ? overrides
+        : typeof (overrides as Headers).entries === "function"
+          ? (overrides as Headers).entries()
+          : Object.entries(overrides);
+      for (const [name, value] of entries) {
+        const lower = name.toLowerCase();
+        if (lower === "set-cookie" || lower === "server-timing" || lower === "vary") {
+          merged.append(lower, value);
+        } else {
+          merged.set(name, value);
+        }
+      }
+      const body = options?.nullBody ? null : this.#response ? this.#response.body : this.#body;
+      return new NodeResponse(body, {
+        status: this.status,
+        statusText: this.statusText,
+        headers: merged,
+      });
     }
 
     _toNodeResponse() {
